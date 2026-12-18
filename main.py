@@ -14,6 +14,7 @@ Env vars:
 import json
 import mimetypes
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -176,6 +177,7 @@ PAGE = r"""<!doctype html>
   .tool-chip { flex: 0 0 auto; font-size: 12px; padding: 6px 11px; border-radius: 999px; cursor: pointer;
     background: rgba(255,255,255,.045); border: 1px solid var(--line); color: #c3d4e8; }
   .tool-chip:hover { background: rgba(124,58,237,.25); border-color: rgba(196,181,253,.4); color: #fff; }
+  .tool-chip.off { opacity: .45; cursor: not-allowed; }
   #modelSel { font-size: 12px; padding: 6px 8px; border-radius: 999px; background: rgba(255,255,255,.06);
     border: 1px solid var(--line); color: #cfe0f5; outline: none; max-width: 190px; }
   #modelSel option { background: #0d1422; color: #eef3fa; }
@@ -262,6 +264,8 @@ PAGE = r"""<!doctype html>
       <span class="tool-chip" data-tool="motivation">🔥 Motivation</span>
       <span class="tool-chip" data-tool="email">✉️ Email</span>
       <span class="tool-chip" data-tool="recipe">🍳 Recipe</span>
+      <span class="tool-chip off" data-tool="video" title="इसके लिए paid API / GPU चाहिए">🎬 Video (जल्द)</span>
+      <span class="tool-chip off" data-tool="music" title="इसके लिए paid API / GPU चाहिए">🎵 Music (जल्द)</span>
     </div>
     <form id="form" autocomplete="off">
       <button type="button" class="icon-btn" id="mic" title="बोलकर लिखें">🎤</button>
@@ -439,6 +443,10 @@ const TOOLS = {
   recipe: { mode: 'chat', pre: 'इसकी recipe बताओ हिंदी में: ' }
 };
 document.querySelectorAll('.tool-chip').forEach(c => c.addEventListener('click', () => {
+  if (c.classList.contains('off')) {
+    alert('यह feature अभी उपलब्ध नहीं है — इसके लिए paid API key / GPU चाहिए। मौजूदा free setup में सिर्फ chat, search, image generation, voice और upload चलते हैं।');
+    return;
+  }
   const t = TOOLS[c.dataset.tool];
   if (!t) return;
   document.querySelectorAll('.mode[data-mode]').forEach(x => x.classList.toggle('active', x.dataset.mode === t.mode));
@@ -884,14 +892,24 @@ def image(prompt: str = Query(..., min_length=1, max_length=500), w: int = 768, 
         + urllib.parse.quote(prompt)
         + f"?width={w}&height={h}&nologo=true"
     )
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "HarryAI/1.0"})
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            data = resp.read()
-            ctype = resp.headers.get("Content-Type", "image/jpeg")
-        return Response(content=data, media_type=ctype, headers={"Cache-Control": "public, max-age=86400"})
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Image generation failed: {exc}") from exc
+    last_err = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "HarryAI/1.0"})
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = resp.read()
+                ctype = resp.headers.get("Content-Type", "image/jpeg")
+            if data and not ctype.startswith("application/json"):
+                return Response(content=data, media_type=ctype, headers={"Cache-Control": "public, max-age=86400"})
+            last_err = "empty or json response"
+        except urllib.error.HTTPError as exc:
+            last_err = f"HTTP {exc.code}"
+            if exc.code not in (402, 429, 500, 502, 503, 504):
+                break
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(2 + attempt * 2)
+    raise HTTPException(status_code=502, detail=f"Image generation failed: {last_err} (थोड़ी देर बाद फिर try करें)")
 
 
 @app.get("/search")
