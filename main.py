@@ -983,6 +983,16 @@ CHAT_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", 
 
 
 def call_ai(messages: list, model: str = "") -> str:
+    import datetime
+
+    today = datetime.date.today().isoformat()
+    if messages and messages[0].get("role") == "system":
+        note = (
+            f" Today is {today}. If asked about very recent news, match scores or prices "
+            "you may not know, say you may not have the latest info and suggest using the "
+            "🔍 Web Search mode in the app."
+        )
+        messages = [dict(messages[0], content=messages[0]["content"] + note)] + messages[1:]
     payload = {
         "model": model or AI_MODEL,
         "messages": messages,
