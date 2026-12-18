@@ -225,9 +225,11 @@ PAGE = r"""<!doctype html>
   <div class="side-tabs">
     <div class="side-tab active" data-pane="paneHistory">🕘 History</div>
     <div class="side-tab" data-pane="paneImages">🖼️ Images</div>
+    <div class="side-tab" data-pane="paneInfo">ℹ️ Info</div>
   </div>
   <div class="side-pane active" id="paneHistory"><div class="side-empty" id="histEmpty">अभी कोई chat नहीं है।<br>पहला सवाल भेजिए!</div></div>
   <div class="side-pane" id="paneImages"><div class="side-empty" id="imgEmpty">अभी कोई image नहीं बनी।<br>🎨 Image mode में बनाइए!</div><div class="gallery-grid" id="gallery"></div></div>
+  <div class="side-pane" id="paneInfo"><div class="side-empty" id="infoBox">Loading...</div></div>
   <div class="side-foot">
     <span class="toggle" id="themeToggle">🌗 Theme</span>
     <span class="toggle" id="voiceToggle2">🔊 Voice</span>
@@ -342,6 +344,9 @@ document.querySelectorAll('.mode').forEach(m => {
       localStorage.setItem('harry_lang', lang);
       if (recognition) recognition.lang = lang;
       document.querySelectorAll('.mode[data-lang]').forEach(x => x.classList.toggle('active', x.dataset.lang === lang));
+      const vmap = { 'hi-IN': 'hi-IN-SwaraNeural', 'gu-IN': 'gu-IN-DhwaniNeural', 'en-IN': 'en-IN-NeerjaNeural' };
+      const vv = document.getElementById('voiceSel');
+      if (vmap[lang] && vv) { vv.value = vmap[lang]; localStorage.setItem('harry_voice', vv.value); }
     });
     return;
   }
@@ -461,6 +466,29 @@ document.getElementById('newChat').addEventListener('click', () => {
 });
 renderHistory();
 renderGallery();
+
+/* provider availability + limits (real data from /limits) */
+fetch('/limits').then(r => r.json()).then(d => {
+  const box = document.getElementById('infoBox');
+  if (!box) return;
+  box.textContent = '';
+  const head = document.createElement('div');
+  head.style.cssText = 'font-size:12px;color:#9bb1c9;margin-bottom:10px;text-align:left;line-height:1.5';
+  head.textContent = 'Plan: FREE · कोई API key frontend में नहीं है — सब server पर';
+  box.appendChild(head);
+  (d.providers || []).forEach(p => {
+    const row = document.createElement('div');
+    row.style.cssText = 'text-align:left;font-size:12px;margin:8px 0;line-height:1.45;color:#c9d8ea';
+    const b = document.createElement('b');
+    b.textContent = (p.free ? '✅ ' : '⛔ ') + p.name;
+    const n = document.createElement('div');
+    n.style.cssText = 'color:#7f95ad;font-size:11px;margin-top:1px';
+    n.textContent = p.note;
+    row.appendChild(b);
+    row.appendChild(n);
+    box.appendChild(row);
+  });
+}).catch(() => {});
 
 /* ---------- tool chips ---------- */
 const TOOLS = {
@@ -1152,6 +1180,29 @@ def tts(text: str = Query(..., min_length=1, max_length=1500), voice: str = "", 
     if not out.exists() or out.stat().st_size == 0:
         raise HTTPException(status_code=502, detail="TTS produced no audio")
     return FileResponse(out, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/limits")
+def limits():
+    return {
+        "plan": "free",
+        "providers": [
+            {"name": "Groq (AI chat)", "free": True,
+             "note": "API key server पर env var में; free tier rate limits लागू होते हैं"},
+            {"name": "Edge TTS (आवाज़)", "free": True,
+             "note": "Microsoft की public service; best-effort, हमेशा guarantee नहीं"},
+            {"name": "Pollinations (image)", "free": True,
+             "note": "best-effort; busy होने पर retry होता है, कुछ prompts policy से मना भी हो सकते हैं"},
+            {"name": "Wikipedia / DuckDuckGo / Openverse (search)", "free": True,
+             "note": "public APIs, कोई key नहीं"},
+            {"name": "Render hosting", "free": True,
+             "note": "15 min inactivity पर sleep; पहला request 30-60s ले सकता है"},
+            {"name": "Video / Music generation", "free": False,
+             "note": "अभी उपलब्ध नहीं - paid API या GPU चाहिए"},
+            {"name": "Image editing / face preservation", "free": False,
+             "note": "अभी उपलब्ध नहीं - paid vision model चाहिए"},
+        ],
+    }
 
 
 @app.get("/voices")
