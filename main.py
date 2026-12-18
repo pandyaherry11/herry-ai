@@ -24,6 +24,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+try:
+    import asyncio
+    import edge_tts
+    EDGE_TTS_OK = True
+except Exception:
+    EDGE_TTS_OK = False
+
 AI_BASE_URL = os.getenv("AI_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-120b")
@@ -33,6 +40,16 @@ if AI_MODEL in ("qwen2.5:0.5b", "qwen2.5:1.5b", "qwen/qwen3.8-27b", "llama-3.3-7
 SERVER_NAME = "Harry AI"
 UPLOAD_DIR = Path("/tmp/harry-uploads")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+TTS_DIR = Path("/tmp/harry-tts")
+TTS_DIR.mkdir(parents=True, exist_ok=True)
+TTS_VOICES = {
+    "hi-IN-SwaraNeural": "हिंदी (महिला) · सबसे साफ़",
+    "hi-IN-MadhurNeural": "हिंदी (पुरुष)",
+    "gu-IN-DhwaniNeural": "ગુજરાતી (સ્ત્રી)",
+    "gu-IN-NiranjanNeural": "ગુજરાતી (પુરુષ)",
+    "en-IN-NeerjaNeural": "English (female)",
+    "en-IN-PrabhatNeural": "English (male)",
+}
 
 SYSTEM_PROMPT = (
     "You are Harry AI, an advanced, friendly and confident AI assistant. "
@@ -178,9 +195,10 @@ PAGE = r"""<!doctype html>
     background: rgba(255,255,255,.045); border: 1px solid var(--line); color: #c3d4e8; }
   .tool-chip:hover { background: rgba(124,58,237,.25); border-color: rgba(196,181,253,.4); color: #fff; }
   .tool-chip.off { opacity: .45; cursor: not-allowed; }
-  #modelSel { font-size: 12px; padding: 6px 8px; border-radius: 999px; background: rgba(255,255,255,.06);
+  #modelSel, #voiceSel { font-size: 12px; padding: 6px 8px; border-radius: 999px; background: rgba(255,255,255,.06);
     border: 1px solid var(--line); color: #cfe0f5; outline: none; max-width: 190px; }
-  #modelSel option { background: #0d1422; color: #eef3fa; }
+  #modelSel option, #voiceSel option { background: #0d1422; color: #eef3fa; }
+  body.light #modelSel, body.light #voiceSel { background: rgba(0,0,0,.04); color: #16202e; }
   body.light { background: #f2f5fb; color: #16202e; }
   body.light .aurora i { opacity: .22; }
   body.light header { background: rgba(242,245,251,.8); border-color: rgba(0,0,0,.08); }
@@ -213,6 +231,7 @@ PAGE = r"""<!doctype html>
   <div class="side-foot">
     <span class="toggle" id="themeToggle">🌗 Theme</span>
     <span class="toggle" id="voiceToggle2">🔊 Voice</span>
+    <span class="toggle" id="voiceTest">🧪 Test</span>
   </div>
 </aside>
 <header>
@@ -229,6 +248,15 @@ PAGE = r"""<!doctype html>
       <option value="openai/gpt-oss-20b">gpt-oss-20b (fast)</option>
       <option value="allam-2-7b">allam-2-7b</option>
     </select>
+    <select id="voiceSel" title="आवाज़ चुनें">
+      <option value="hi-IN-SwaraNeural">🔊 हिंदी – महिला (साफ़)</option>
+      <option value="hi-IN-MadhurNeural">🔊 हिंदी – पुरुष</option>
+      <option value="gu-IN-DhwaniNeural">🔊 ગુજરાતી – સ્ત્રી</option>
+      <option value="gu-IN-NiranjanNeural">🔊 ગુજરાતી – પુરુષ</option>
+      <option value="en-IN-NeerjaNeural">🔊 English – Female</option>
+      <option value="en-IN-PrabhatNeural">🔊 English – Male</option>
+    </select>
+    <span class="toggle" id="speedToggle" title="आवाज़ की गति">⚡ 1x</span>
     <span class="toggle on" id="voiceToggle" title="AI की आवाज़ चालू/बंद">🔊 आवाज़: ON</span>
     <span class="badge">__MODEL__</span>
   </div>
@@ -343,6 +371,8 @@ function setTheme(light) {
 setTheme(localStorage.getItem('harry_theme') === 'light');
 document.getElementById('themeToggle').addEventListener('click', () => setTheme(!document.body.classList.contains('light')));
 document.getElementById('voiceToggle2').addEventListener('click', () => setVoice(!voiceOn));
+document.getElementById('voiceTest').addEventListener('click', () =>
+  speak('नमस्ते! मैं Harry AI हूँ। मेरी आवाज़ अब साफ़ और प्राकृतिक है।'));
 
 const modelSel = document.getElementById('modelSel');
 modelSel.value = localStorage.getItem('harry_model') || 'openai/gpt-oss-120b';
@@ -476,27 +506,51 @@ function loadVoices() {
   }
   hindiVoice = bestScore >= 60 ? best : null;
   anyVoice = best || fallback;
-  voiceHint.style.display = (bestScore < 60) ? 'block' : 'none';
 }
 if (window.speechSynthesis) {
   loadVoices();
   window.speechSynthesis.onvoiceschanged = loadVoices;
 }
 
+const voiceSel = document.getElementById('voiceSel');
+voiceSel.value = localStorage.getItem('harry_voice') || 'hi-IN-SwaraNeural';
+if (!voiceSel.value) voiceSel.value = 'hi-IN-SwaraNeural';
+voiceSel.addEventListener('change', () => localStorage.setItem('harry_voice', voiceSel.value));
+
+let ttsRate = 0;
+const SPEEDS = [0.85, 1, 1.15];
+const speedToggle = document.getElementById('speedToggle');
+function applySpeed() {
+  const s = SPEEDS[Number(localStorage.getItem('harry_speed') || 1)];
+  ttsRate = Math.round((s - 1) * 100);
+  speedToggle.textContent = (s === 1 ? '⚡' : s < 1 ? '🐢' : '🐇') + ' ' + s + 'x';
+}
+applySpeed();
+speedToggle.addEventListener('click', () => {
+  let i = Number(localStorage.getItem('harry_speed') || 1);
+  i = (i + 1) % SPEEDS.length;
+  localStorage.setItem('harry_speed', i);
+  applySpeed();
+});
+
+let currentAudio = null;
+function stopAudio() {
+  if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+}
+
 function setVoice(on) {
   voiceOn = on;
   voiceToggle.classList.toggle('on', on);
   voiceToggle.textContent = on ? '🔊 आवाज़: ON' : '🔇 आवाज़: OFF';
-  if (!on && window.speechSynthesis) window.speechSynthesis.cancel();
+  if (!on) stopAudio();
 }
 voiceToggle.addEventListener('click', () => setVoice(!voiceOn));
 
-function speak(text) {
-  if (!voiceOn || !window.speechSynthesis || !text) return;
+function speakBrowser(text) {
+  if (!window.speechSynthesis) return;
   window.speechSynthesis.cancel();
-  const clean = text.replace(/[*#`_>|]/g, '').replace(/\s+/g, ' ').trim();
-  if (!clean) return;
-  const sentences = clean.match(/[^.!?।\n]+[.!?।\n]?/g) || [clean];
+  const sentences = text.match(/[^.!?।\n]+[.!?।\n]?/g) || [text];
   const chunks = [];
   let cur = '';
   for (const s of sentences) {
@@ -513,6 +567,34 @@ function speak(text) {
     window.speechSynthesis.speak(u);
   }
 }
+
+async function speak(text) {
+  if (!voiceOn || !text) return;
+  stopAudio();
+  const clean = String(text).replace(/[*#`_>|]/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  const short = clean.slice(0, 1400);
+  try {
+    const url = '/tts?text=' + encodeURIComponent(short)
+      + '&voice=' + encodeURIComponent(voiceSel.value) + '&rate=' + ttsRate;
+    const a = new Audio(url);
+    currentAudio = a;
+    a.onended = () => { if (currentAudio === a) currentAudio = null; };
+    await a.play();
+    return;
+  } catch (e) {
+    /* server TTS unavailable - fall back to browser voice */
+  }
+  speakBrowser(short);
+}
+
+/* unlock audio on first tap (needed on iPhone) */
+document.addEventListener('pointerdown', function unlock() {
+  try {
+    const s = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=');
+    s.play().catch(() => {});
+  } catch (e) {}
+}, { once: true });
 
 /* ---------- Chat messages ---------- */
 function addMsg(role, text, opts) {
@@ -1006,6 +1088,34 @@ def get_upload(file_name: str):
         raise HTTPException(status_code=404, detail="not found")
     ctype = mimetypes.guess_type(safe)[0] or "application/octet-stream"
     return FileResponse(path, media_type=ctype)
+
+
+@app.get("/tts")
+def tts(text: str = Query(..., min_length=1, max_length=1500), voice: str = "", rate: int = 0):
+    if not EDGE_TTS_OK:
+        raise HTTPException(status_code=501, detail="TTS not installed")
+    if voice not in TTS_VOICES:
+        voice = "hi-IN-SwaraNeural"
+    rate = max(-40, min(60, rate))
+    out = TTS_DIR / f"{uuid.uuid4().hex}.mp3"
+
+    async def gen():
+        comm = edge_tts.Communicate(text[:1500], voice, rate=f"{rate:+d}%")
+        await comm.save(str(out))
+
+    try:
+        asyncio.run(gen())
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"TTS failed: {exc}") from exc
+    if not out.exists() or out.stat().st_size == 0:
+        raise HTTPException(status_code=502, detail="TTS produced no audio")
+    return FileResponse(out, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/voices")
+def voices():
+    return {"voices": [{"id": k, "label": v} for k, v in TTS_VOICES.items()],
+            "default": "hi-IN-SwaraNeural", "engine": "edge-tts" if EDGE_TTS_OK else "browser"}
 
 
 @app.exception_handler(HTTPException)
