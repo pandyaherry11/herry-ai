@@ -264,7 +264,7 @@ PAGE = r"""<!doctype html>
 <main id="chat">
   <div class="hero" id="hero">
     <h2>नमस्ते, मैं Harry AI हूँ ✨</h2>
-    <p>कुछ भी पूछिए, किसी का नाम search कीजिए, image बनवाइए या अपनी image भेजिए — मैं बोलकर भी जवाब दूँगा।</p>
+    <p>कुछ भी पूछिए, किसी का नाम search कीजिए, 🎨 से image बनवाइए या 📎 से अपनी image भेजिए (drag-drop / paste भी चलेगा)।</p>
     <div class="chips" style="margin-top:18px" id="chips">
       <span class="chip" data-q="तुम कौन हो और क्या कर सकते हो?">तुम कौन हो?</span>
       <span class="chip" data-q="मुझे मोटिवेशन दो हिंदी में">Motivation</span>
@@ -300,6 +300,7 @@ PAGE = r"""<!doctype html>
       <button type="button" class="icon-btn" id="attach" title="Image भेजें">📎</button>
       <input type="file" id="file" accept="image/*" hidden>
       <input id="q" type="text" placeholder="अपना सवाल लिखें या mic दबाएँ..." maxlength="2000">
+      <button type="button" class="icon-btn" id="imgBtn" title="Image बनाओ">🎨</button>
       <button id="send" type="submit">भेजें ✨</button>
     </form>
     <div class="foot">Harry AI गलत भी बता सकता है — ज़रूरी जानकारी verify करें।</div>
@@ -809,10 +810,8 @@ async function sendImage(prompt) {
 
 /* ---------- Upload ---------- */
 attachBtn.addEventListener('click', () => fileInput.click());
-fileInput.addEventListener('change', async () => {
-  const f = fileInput.files && fileInput.files[0];
-  fileInput.value = '';
-  if (!f) return;
+async function uploadFile(f) {
+  if (!f || !f.type.startsWith('image/')) return;
   addMsg('user', '📎 ' + f.name);
   try {
     const res = await fetch('/upload', { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f });
@@ -828,9 +827,43 @@ fileInput.addEventListener('change', async () => {
       bubble.appendChild(note);
     } else addMsg('ai', data.detail || 'Upload failed');
   } catch (err) { addMsg('ai', 'Upload error: ' + err); }
+}
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files && fileInput.files[0];
+  fileInput.value = '';
+  uploadFile(f);
+});
+/* drag & drop + paste image */
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) uploadFile(f);
+});
+document.addEventListener('paste', (e) => {
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  for (const it of items) {
+    if (it.type.startsWith('image/')) { uploadFile(it.getAsFile()); break; }
+  }
 });
 
 /* ---------- Submit ---------- */
+function looksLikeImage(v) {
+  return /(image|img\b|photo|picture|draw|poster|wallpaper|logo|तस्वीर|फोटो|चित्र|इमेज|पोस्टर|ફોટો|ચિત્ર|છબી)/i.test(v)
+    && !/(code|python|script|html|css)/i.test(v);
+}
+document.getElementById('imgBtn').addEventListener('click', () => {
+  const v = input.value.trim();
+  if (!v) {
+    input.placeholder = 'पहले image का description लिखें (जैसे: समुद्र पर सूर्यास्त), फिर 🎨 दबाएँ';
+    input.focus();
+    return;
+  }
+  input.value = '';
+  sendImage(v);
+});
+
 form.addEventListener('submit', (e) => {
   e.preventDefault();
   const v = input.value.trim();
@@ -839,6 +872,7 @@ form.addEventListener('submit', (e) => {
   if (chips && chips.parentNode) chips.style.display = 'none';
   if (mode === 'search') sendSearch(v);
   else if (mode === 'image') sendImage(v);
+  else if (looksLikeImage(v)) sendImage(v);
   else sendChat(v);
 });
 
