@@ -31,6 +31,14 @@ try:
 except Exception:
     EDGE_TTS_OK = False
 
+try:
+    from PIL import Image, ImageFilter, ImageOps
+    PIL_OK = True
+except Exception:
+    PIL_OK = False
+
+EDIT_OPS = ("gray", "blur", "sharpen", "rotate", "flip", "small", "png")
+
 AI_BASE_URL = os.getenv("AI_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-120b")
@@ -869,8 +877,18 @@ async function uploadFile(f) {
       bubble.appendChild(im);
       const note = document.createElement('div');
       note.style.cssText = 'margin-top:8px;font-size:12.5px;color:#9bb1c9';
-      note.textContent = 'Image अपलोड हो गई ✅ (AI अभी image देख नहीं सकता, पर आप इसे chat में देख सकते हैं।)';
+      note.textContent = 'Image अपलोड हो गई ✅ नीचे से edit करें। (AI से image समझने/बदलने के लिए vision API key चाहिए।)';
       bubble.appendChild(note);
+      const bar = document.createElement('div');
+      bar.className = 'tools';
+      [['gray', '🎨 Grey'], ['blur', '🌫️ Blur'], ['sharpen', '✨ Sharp'], ['rotate', '🔄 Rotate'], ['flip', '🔃 Flip'], ['small', '📉 Small'], ['png', '🖼️ PNG']]
+        .forEach(([op, label]) => {
+          const b = document.createElement('button');
+          b.className = 'tool-btn'; b.type = 'button'; b.textContent = label;
+          b.onclick = () => editImage(data.url, op);
+          bar.appendChild(b);
+        });
+      bubble.appendChild(bar);
     } else addMsg('ai', data.detail || 'Upload failed');
   } catch (err) { addMsg('ai', 'Upload error: ' + err); }
 }
@@ -879,8 +897,7 @@ fileInput.addEventListener('change', () => {
   fileInput.value = '';
   uploadFile(f);
 });
-/* drag & drop + paste image */
-document.addEventListener('dragover', (e) => e.preventDefault());
+/* drag & drop + paste image */document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
@@ -893,6 +910,36 @@ document.addEventListener('paste', (e) => {
     if (it.type.startsWith('image/')) { uploadFile(it.getAsFile()); break; }
   }
 });
+
+async function editImage(url, op) {
+  const file = url.split('/').pop();
+  addMsg('user', '✏️ Edit: ' + op);
+  addTyping();
+  try {
+    const r = await fetch('/edit-image?file=' + encodeURIComponent(file) + '&op=' + encodeURIComponent(op));
+    const d = await r.json();
+    removeTyping();
+    if (d.url) {
+      const b = addMsg('ai', '');
+      const im = document.createElement('img');
+      im.className = 'chat-img'; im.src = d.url;
+      b.appendChild(im);
+      const tools = document.createElement('div');
+      tools.className = 'tools';
+      const a = document.createElement('a');
+      a.className = 'tool-btn'; a.href = d.url; a.download = 'edited.' + (op === 'png' ? 'png' : 'jpg');
+      a.textContent = '⬇️ Download';
+      const keep = document.createElement('button');
+      keep.className = 'tool-btn'; keep.type = 'button'; keep.textContent = '🔁 इस पर और edit';
+      keep.onclick = () => editImage(d.url, 'gray');
+      tools.appendChild(a);
+      b.appendChild(tools);
+    } else addMsg('ai', d.detail || 'Edit failed');
+  } catch (e) {
+    removeTyping();
+    addMsg('ai', 'Edit error: ' + e);
+  }
+}
 
 /* ---------- Submit ---------- */
 function looksLikeImage(v) {
@@ -1194,6 +1241,40 @@ def get_upload(file_name: str):
         raise HTTPException(status_code=404, detail="not found")
     ctype = mimetypes.guess_type(safe)[0] or "application/octet-stream"
     return FileResponse(path, media_type=ctype)
+
+
+@app.get("/edit-image")
+def edit_image(file: str = Query(..., min_length=1), op: str = Query(...)):
+    if not PIL_OK:
+        raise HTTPException(status_code=501, detail="Pillow not installed")
+    if op not in EDIT_OPS:
+        raise HTTPException(status_code=400, detail=f"op must be one of {EDIT_OPS}")
+    src = UPLOAD_DIR / Path(file).name
+    if not src.exists():
+        raise HTTPException(status_code=404, detail="file not found")
+    try:
+        im = ImageOps.exif_transpose(Image.open(src))
+        if op == "gray":
+            im = ImageOps.grayscale(im)
+        elif op == "blur":
+            im = im.filter(ImageFilter.GaussianBlur(3))
+        elif op == "sharpen":
+            im = im.filter(ImageFilter.SHARPEN)
+        elif op == "rotate":
+            im = im.rotate(-90, expand=True)
+        elif op == "flip":
+            im = ImageOps.mirror(im)
+        elif op == "small":
+            im.thumbnail((512, 512))
+        ext = ".png" if op == "png" else ".jpg"
+        out = UPLOAD_DIR / f"{uuid.uuid4().hex}{ext}"
+        if ext == ".jpg":
+            im.convert("RGB").save(out, "JPEG", quality=88)
+        else:
+            im.save(out, "PNG")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"edit failed: {exc}") from exc
+    return {"url": f"/upload/{out.name}", "op": op}
 
 
 @app.get("/tts")
