@@ -201,7 +201,7 @@ def chat(prompt: str = Query(..., min_length=1, max_length=2000)):
         "temperature": 0.4,
         "max_tokens": 512,
     }
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": "HarryAI/1.0"}
     if AI_API_KEY:
         headers["Authorization"] = f"Bearer {AI_API_KEY}"
 
