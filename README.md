@@ -69,6 +69,9 @@ message आता है कि paid API/GPU चाहिए।
 | `AI_BASE_URL` | `http://127.0.0.1:11434/v1` | कोई भी OpenAI-compatible API |
 | `AI_API_KEY` | *(खाली)* | API key — **सिर्फ server पर**, frontend में कभी नहीं |
 | `AI_MODEL` | `openai/gpt-oss-120b` | model नाम |
+| `VISION_API_KEY` | *(खाली)* | Gemini key — uploaded image देखने के लिए |
+| `VISION_MODEL` | `gemini-3.5-flash-lite` | vision model |
+| `VISION_BASE_URL` | Gemini OpenAI-compat URL | vision provider |
 
 ---
 

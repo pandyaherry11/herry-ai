@@ -42,6 +42,9 @@ EDIT_OPS = ("gray", "blur", "sharpen", "rotate", "flip", "small", "png")
 AI_BASE_URL = os.getenv("AI_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-120b")
+VISION_BASE_URL = os.getenv("VISION_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
+VISION_API_KEY = os.getenv("VISION_API_KEY", "")
+VISION_MODEL = os.getenv("VISION_MODEL", "gemini-3.5-flash-lite")
 # auto-upgrade old/weak defaults
 if AI_MODEL in ("qwen2.5:0.5b", "qwen2.5:1.5b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile"):
     AI_MODEL = "openai/gpt-oss-120b"
@@ -173,6 +176,8 @@ PAGE = r"""<!doctype html>
     color: #fff; background: linear-gradient(135deg, #2563eb, #7c3aed); flex: 0 0 auto; }
   #send:disabled { opacity: .55; cursor: default; }
   .foot { max-width: 940px; margin: 6px auto 0; text-align: center; font-size: 11px; color: #6f86a3; }
+  .attach-chip { display: inline-flex; gap: 6px; align-items: center; margin: 6px 4px 0; font-size: 12px;
+    padding: 5px 10px; border-radius: 999px; background: rgba(37,99,235,.18); border: 1px solid rgba(96,165,250,.45); color: #a9c8ff; }
   .voice-hint { display: none; max-width: 940px; margin: 4px auto 0; text-align: center; font-size: 11.5px; color: #fca5a5; }
   /* ---------- platform: drawer, history, gallery, theme ---------- */
   .menu-btn { width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: #eef3fa; font-size: 17px; cursor: pointer; display: grid; place-items: center; }
@@ -320,6 +325,7 @@ PAGE = r"""<!doctype html>
       <button type="button" class="icon-btn" id="imgBtn" title="Image बनाओ">🎨</button>
       <button id="send" type="submit">भेजें ✨</button>
     </form>
+    <div class="attach-chip" id="attachChip" style="display:none">📎 <span id="attachName"></span> <span id="attachClear" style="cursor:pointer">✕</span></div>
     <div class="foot">Harry AI गलत भी बता सकता है — ज़रूरी जानकारी verify करें।</div>
     <div class="voice-hint" id="voiceHint">हिंदी आवाज़ नहीं मिली — Mac: Settings → Accessibility → Spoken Content → Manage Voices → Hindi voice install करें।</div>
   </div>
@@ -472,6 +478,7 @@ document.getElementById('newChat').addEventListener('click', () => {
   openSide(false);
   session = [];
   curId = String(Date.now());
+  setAttached(null);
   chat.innerHTML = '';
   const h = document.createElement('div');
   h.className = 'hero';
@@ -703,7 +710,7 @@ async function sendChat(prompt) {
     const res = await fetch('/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: history.slice(-12), model: modelSel.value })
+      body: JSON.stringify({ messages: history.slice(-12), model: modelSel.value, image: attachedImage || undefined })
     });
     const data = await res.json();
     removeTyping();
@@ -863,6 +870,15 @@ async function sendImage(prompt) {
 }
 
 /* ---------- Upload ---------- */
+let attachedImage = null;
+function setAttached(url, name) {
+  attachedImage = url;
+  const chip = document.getElementById('attachChip');
+  const nm = document.getElementById('attachName');
+  if (url) { chip.style.display = 'inline-flex'; nm.textContent = name || url.split('/').pop(); }
+  else { chip.style.display = 'none'; nm.textContent = ''; }
+}
+document.getElementById('attachClear').addEventListener('click', () => setAttached(null));
 attachBtn.addEventListener('click', () => fileInput.click());
 async function uploadFile(f) {
   if (!f || !f.type.startsWith('image/')) return;
@@ -871,13 +887,14 @@ async function uploadFile(f) {
     const res = await fetch('/upload', { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f });
     const data = await res.json();
     if (data.url) {
+      setAttached(data.url, f.name);
       const bubble = addMsg('ai', '');
       const im = document.createElement('img');
       im.className = 'chat-img'; im.src = data.url; im.alt = f.name;
       bubble.appendChild(im);
       const note = document.createElement('div');
       note.style.cssText = 'margin-top:8px;font-size:12.5px;color:#9bb1c9';
-      note.textContent = 'Image अपलोड हो गई ✅ नीचे से edit करें। (AI से image समझने/बदलने के लिए vision API key चाहिए।)';
+      note.textContent = 'Image अपलोड हो गई ✅ अब AI इस image को देख सकता है — नीचे इसके बारे में कुछ भी पूछें (या basic edit करें)।';
       bubble.appendChild(note);
       const bar = document.createElement('div');
       bar.className = 'tools';
@@ -889,6 +906,7 @@ async function uploadFile(f) {
           bar.appendChild(b);
         });
       bubble.appendChild(bar);
+      sendChat('इस image में क्या है? हिंदी में संक्षेप में बताओ।');
     } else addMsg('ai', data.detail || 'Upload failed');
   } catch (err) { addMsg('ai', 'Upload error: ' + err); }
 }
@@ -1065,6 +1083,64 @@ def call_ai(messages: list, model: str = "") -> str:
         raise HTTPException(status_code=503, detail=f"AI API unavailable: {exc}") from exc
 
 
+def image_data_uri(path: Path) -> str:
+    import base64
+    import io
+
+    raw = path.read_bytes()
+    if PIL_OK:
+        try:
+            im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+            im.thumbnail((1024, 1024))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            raw = buf.getvalue()
+            return "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        except Exception:
+            pass
+    mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    return f"data:{mime};base64," + base64.b64encode(raw).decode()
+
+
+def call_vision(prompt: str, image_path: Path) -> str:
+    payload = {
+        "model": VISION_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": image_data_uri(image_path)}},
+            ],
+        }],
+        "max_tokens": 1024,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "HarryAI/1.0",
+        "Authorization": f"Bearer {VISION_API_KEY}",
+    }
+    req = urllib.request.Request(
+        f"{VISION_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode(),
+        headers=headers,
+    )
+    last = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read().decode())
+            return data["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:300]
+            last = f"Vision API error {exc.code}: {detail}"
+            if exc.code not in (429, 500, 502, 503, 504):
+                break
+        except Exception as exc:
+            last = f"Vision API unavailable: {exc}"
+        time.sleep(2 + attempt * 2)
+    raise HTTPException(status_code=502, detail=last or "Vision failed")
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return PAGE.replace("__MODEL__", f"{AI_MODEL} &middot; {provider_name()}")
@@ -1109,6 +1185,24 @@ async def chat_post(request: Request):
     model = body.get("model") or ""
     if model not in CHAT_MODELS:
         model = ""
+    image = body.get("image") or ""
+    img_path = None
+    if image:
+        p = UPLOAD_DIR / Path(str(image)).name
+        if p.exists():
+            img_path = p
+    if img_path:
+        if not VISION_API_KEY:
+            raise HTTPException(
+                status_code=501,
+                detail="Image देखने के लिए VISION_API_KEY (Gemini key) server पर सेट करें।",
+            )
+        last_user = [m["content"] for m in clean if m["role"] == "user"][-1]
+        text = call_vision(
+            SYSTEM_PROMPT + "\n\nयूज़र ने एक image भेजी है और पूछा: " + last_user,
+            img_path,
+        )
+        return {"response": text, "model": VISION_MODEL, "provider": "vision"}
     text = call_ai([{"role": "system", "content": SYSTEM_PROMPT}] + clean, model)
     return {"response": text, "model": model or AI_MODEL, "provider": provider_name()}
 
@@ -1306,6 +1400,8 @@ def limits():
         "providers": [
             {"name": "Groq (AI chat)", "free": True,
              "note": "API key server पर env var में; free tier rate limits लागू होते हैं"},
+            {"name": "Gemini vision (image देखना)", "free": bool(VISION_API_KEY),
+             "note": "API key server पर सेट है" if VISION_API_KEY else "VISION_API_KEY सेट नहीं - image समझने के लिए Gemini key चाहिए"},
             {"name": "Edge TTS (आवाज़)", "free": True,
              "note": "Microsoft की public service; best-effort, हमेशा guarantee नहीं"},
             {"name": "Pollinations (image)", "free": True,
