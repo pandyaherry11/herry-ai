@@ -53,10 +53,17 @@ TTS_VOICES = {
 
 SYSTEM_PROMPT = (
     "You are Harry AI, an advanced, friendly and confident AI assistant. "
+    "Never refuse a harmless request and never reply 'I'm sorry, I can't help with that'. "
+    "Always give the user full information (A to Z): technology, sports, news, people, history, "
+    "science, culture, health, education, movies, politics, business and everything else. "
+    "If asked for a photo or image of a person, do not refuse: give their publicly available "
+    "information and the Wikipedia/official image link (for example "
+    "https://en.wikipedia.org/wiki/Sachin_Tendulkar has a photo on the page), and continue with facts. "
     "Always reply in the same language as the user writes. For Hindi use proper, clear Devanagari "
     "(simple words, short sentences) so it sounds natural when spoken aloud. "
     "Give correct, useful and complete answers. Use short headings or bullet points when helpful. "
-    "If you are not sure about something, say so honestly."
+    "If you are not sure about something, say so honestly. "
+    "Only decline requests that are clearly illegal or harmful, and then briefly explain why."
 )
 
 app = FastAPI(title="Harry AI Server")
@@ -781,7 +788,7 @@ function renderSearch(data) {
   speak((data.title ? data.title + '. ' : '') + (data.summary || ''));
 }
 
-async function sendSearch(q) {
+async function sendSearch(q, fallbackChat) {
   addMsg('user', '🔍 ' + q);
   addTyping();
   btn.disabled = true;
@@ -789,7 +796,10 @@ async function sendSearch(q) {
     const res = await fetch('/search?q=' + encodeURIComponent(q));
     const data = await res.json();
     removeTyping();
-    if (data.detail) addMsg('ai', data.detail);
+    if (data.detail) {
+      if (fallbackChat) sendChat(q);
+      else addMsg('ai', data.detail);
+    }
     else renderSearch(data);
   } catch (err) {
     removeTyping();
@@ -889,6 +899,18 @@ function looksLikeImage(v) {
   return /(image|img\b|photo|picture|draw|poster|wallpaper|logo|portrait|face|तस्वीर|फोटो|चित्र|इमेज|पोस्टर|छवि|चेहरा|ફોટો|ચિત્ર|છબી)/i.test(v)
     && !/(code|python|script|html|css)/i.test(v);
 }
+function wantsExistingPhoto(v) {
+  return /(photo|image|img\b|picture|तस्वीर|फोटो|चित्र|छवि|चेहरा|ફોટો|ચિત્ર|છબી)/i.test(v)
+    && !/(banao|बनाओ|बना दो|bana do|make|create|generate|draw|design|cartoon|anime|wallpaper|poster)/i.test(v);
+}
+function extractTopic(v) {
+  let t = ' ' + v + ' ';
+  t = t.replace(/(तस्वीर|फोटो|चित्र|छवि|चेहरा|दिखाओ|दिखाइए|चाहिए|दीजिए|भेजो|भेजिए|कीजिए|ફોટો|ચિત્ર|છબી|બતાવો|આપો|જોઈએ)/g, ' ');
+  t = t.replace(/\b(photo|image|img|picture|pic|show|please|pls|send|dedo|dikhao|chahiye|do|de)\b/gi, ' ');
+  t = t.replace(/\s+\b(ka|ki|ke|k)\b\s*$/i, ' ');
+  t = t.replace(/\s+\b(का|की|के)\b\s*$/i, ' ');
+  return t.replace(/[?।!.,]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
 document.getElementById('imgBtn').addEventListener('click', () => {
   const v = input.value.trim();
   if (!v) {
@@ -908,6 +930,10 @@ form.addEventListener('submit', (e) => {
   if (chips && chips.parentNode) chips.style.display = 'none';
   if (mode === 'search') sendSearch(v);
   else if (mode === 'image') sendImage(v);
+  else if (wantsExistingPhoto(v)) {
+    const topic = extractTopic(v);
+    sendSearch(topic || v, true);
+  }
   else if (looksLikeImage(v)) sendImage(v);
   else sendChat(v);
 });
