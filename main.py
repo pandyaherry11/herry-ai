@@ -51,6 +51,28 @@ if AI_MODEL in ("qwen2.5:0.5b", "qwen2.5:1.5b", "qwen/qwen3.8-27b", "llama-3.3-7
 SERVER_NAME = "Harry AI"
 UPLOAD_DIR = Path("/tmp/harry-uploads")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_MAX_AGE = 30 * 60   # seconds - files auto-delete after 30 min
+UPLOAD_MAX_FILES = 80      # hard cap so storage never fills up
+
+
+def cleanup_dir(path: Path, max_age: int, max_files: int) -> None:
+    try:
+        files = sorted((f for f in path.iterdir() if f.is_file()), key=lambda f: f.stat().st_mtime)
+        now = time.time()
+        for f in files:
+            try:
+                if now - f.stat().st_mtime > max_age:
+                    f.unlink()
+            except Exception:
+                pass
+        files = sorted((f for f in path.iterdir() if f.is_file()), key=lambda f: f.stat().st_mtime)
+        for f in files[: max(0, len(files) - max_files)]:
+            try:
+                f.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
 TTS_DIR = Path("/tmp/harry-tts")
 TTS_DIR.mkdir(parents=True, exist_ok=True)
 TTS_VOICES = {
@@ -894,7 +916,7 @@ async function uploadFile(f) {
       bubble.appendChild(im);
       const note = document.createElement('div');
       note.style.cssText = 'margin-top:8px;font-size:12.5px;color:#9bb1c9';
-      note.textContent = 'Image अपलोड हो गई ✅ अब AI इस image को देख सकता है — नीचे इसके बारे में कुछ भी पूछें (या basic edit करें)।';
+      note.textContent = 'Image अपलोड हो गई ✅ 30 मिनट बाद अपने आप delete हो जाएगी (server पर हमेशा save नहीं रहती)। नीचे से edit या delete करें।';
       bubble.appendChild(note);
       const bar = document.createElement('div');
       bar.className = 'tools';
@@ -905,6 +927,15 @@ async function uploadFile(f) {
           b.onclick = () => editImage(data.url, op);
           bar.appendChild(b);
         });
+      const del = document.createElement('button');
+      del.className = 'tool-btn'; del.type = 'button'; del.textContent = '🗑️ Delete';
+      del.onclick = async () => {
+        try { await fetch(data.url, { method: 'DELETE' }); } catch (e) {}
+        const row = bubble.closest('.msg-row');
+        if (row) row.remove();
+        if (attachedImage === data.url) setAttached(null);
+      };
+      bar.appendChild(del);
       bubble.appendChild(bar);
       sendChat('इस image में क्या है? हिंदी में संक्षेप में बताओ।');
     } else addMsg('ai', data.detail || 'Upload failed');
@@ -947,10 +978,15 @@ async function editImage(url, op) {
       const a = document.createElement('a');
       a.className = 'tool-btn'; a.href = d.url; a.download = 'edited.' + (op === 'png' ? 'png' : 'jpg');
       a.textContent = '⬇️ Download';
-      const keep = document.createElement('button');
-      keep.className = 'tool-btn'; keep.type = 'button'; keep.textContent = '🔁 इस पर और edit';
-      keep.onclick = () => editImage(d.url, 'gray');
+      const del = document.createElement('button');
+      del.className = 'tool-btn'; del.type = 'button'; del.textContent = '🗑️ Delete';
+      del.onclick = async () => {
+        try { await fetch(d.url, { method: 'DELETE' }); } catch (e) {}
+        const row = b.closest('.msg-row');
+        if (row) row.remove();
+      };
       tools.appendChild(a);
+      tools.appendChild(del);
       b.appendChild(tools);
     } else addMsg('ai', d.detail || 'Edit failed');
   } catch (e) {
@@ -1319,6 +1355,7 @@ async def upload(request: Request):
         raise HTTPException(status_code=400, detail="empty file")
     if len(data) > 15 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="file too big (max 15MB)")
+    cleanup_dir(UPLOAD_DIR, UPLOAD_MAX_AGE, UPLOAD_MAX_FILES)
     ctype = request.headers.get("content-type", "application/octet-stream").split(";")[0].strip()
     ext = mimetypes.guess_extension(ctype) or ".bin"
     file_id = uuid.uuid4().hex
@@ -1335,6 +1372,17 @@ def get_upload(file_name: str):
         raise HTTPException(status_code=404, detail="not found")
     ctype = mimetypes.guess_type(safe)[0] or "application/octet-stream"
     return FileResponse(path, media_type=ctype)
+
+
+@app.delete("/upload/{file_name}")
+def delete_upload(file_name: str):
+    p = UPLOAD_DIR / Path(file_name).name
+    if p.exists():
+        try:
+            p.unlink()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"delete failed: {exc}") from exc
+    return {"deleted": True}
 
 
 @app.get("/edit-image")
@@ -1378,6 +1426,7 @@ def tts(text: str = Query(..., min_length=1, max_length=1500), voice: str = "", 
     if voice not in TTS_VOICES:
         voice = "hi-IN-SwaraNeural"
     rate = max(-40, min(60, rate))
+    cleanup_dir(TTS_DIR, 10 * 60, 50)
     out = TTS_DIR / f"{uuid.uuid4().hex}.mp3"
 
     async def gen():
