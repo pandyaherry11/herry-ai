@@ -41,7 +41,7 @@ FastAPI app हल्का है (~80 MB RAM) — AI का जवाब ब�
    | Key | Value |
    |---|---|
    | `AI_BASE_URL` | `https://api.groq.com/openai/v1` |
-   | `AI_MODEL` | `llama-3.3-70b-versatile` |
+   | `AI_MODEL` | `qwen/qwen3.8-27b` |
    | `AI_API_KEY` | आपकी Groq key (`gsk_...`) |
 
 5. **Create Web Service** → 1–2 min में deploy
