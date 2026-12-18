@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse
 
 AI_BASE_URL = os.getenv("AI_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
-AI_MODEL = os.getenv("AI_MODEL", "qwen2.5:1.5b")
+AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-120b")
 SERVER_NAME = "Harry AI"
 
 SYSTEM_PROMPT = (
