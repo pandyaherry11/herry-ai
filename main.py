@@ -801,9 +801,17 @@ async function sendImage(prompt) {
     btn.disabled = false;
     scrollDown();
   };
-  img.onerror = () => {
-    bubble.textContent = 'Image नहीं बन पाई — दोबारा try करें।';
+  img.onerror = async () => {
+    bubble.textContent = 'Image नहीं बन पाई 😕 — web पर search करके दिखाता हूँ...';
     btn.disabled = false;
+    try {
+      const res = await fetch('/search?q=' + encodeURIComponent(prompt));
+      const data = await res.json();
+      if (data.detail) bubble.textContent = 'Image नहीं बन पाई और search में भी कुछ नहीं मिला। दूसरे शब्दों में try करें।';
+      else renderSearch(data);
+    } catch (e) {
+      bubble.textContent = 'Image नहीं बन पाई — दोबारा try करें।';
+    }
   };
   img.src = src;
 }
@@ -850,7 +858,7 @@ document.addEventListener('paste', (e) => {
 
 /* ---------- Submit ---------- */
 function looksLikeImage(v) {
-  return /(image|img\b|photo|picture|draw|poster|wallpaper|logo|तस्वीर|फोटो|चित्र|इमेज|पोस्टर|ફોટો|ચિત્ર|છબી)/i.test(v)
+  return /(image|img\b|photo|picture|draw|poster|wallpaper|logo|portrait|face|तस्वीर|फोटो|चित्र|इमेज|पोस्टर|छवि|चेहरा|ફોટો|ચિત્ર|છબી)/i.test(v)
     && !/(code|python|script|html|css)/i.test(v);
 }
 document.getElementById('imgBtn').addEventListener('click', () => {
